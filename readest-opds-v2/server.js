@@ -26,19 +26,17 @@ function attr(source = "", name) {
   const match = source.match(new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
   return match ? decode(match[2]) : "";
 }
-function elementInnerHtmlById(html, id) {
-  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const opening = new RegExp("<div\\b(?=[^>]*\\bid=['\\"]" + escaped + "['\\"])[^>]*>", "i");
-  const match = opening.exec(html);
+function extractBookDescription(html) {
+  const match = /<div\b(?=[^>]*\bid=['"]bookDescriptionBox['"])[^>]*>/i.exec(html);
   if (!match) return "";
   const start = match.index + match[0].length;
-  const tags = /<\\/?div\\b[^>]*>/gi;
+  const tags = /<\/?div\b[^>]*>/gi;
   tags.lastIndex = start;
   let depth = 1;
   let token;
   while ((token = tags.exec(html))) {
-    if (/^<\\s*\\//.test(token[0])) depth--;
-    else if (!/\\/\\s*>$/.test(token[0])) depth++;
+    if (/^<\s*\//.test(token[0])) depth--;
+    else if (!/\/\s*>$/.test(token[0])) depth++;
     if (depth === 0) return html.slice(start, token.index);
   }
   return "";
@@ -244,7 +242,7 @@ function parseDetails(html, path, base) {
   } catch {}
 
   const descriptionHtml =
-    elementInnerHtmlById(html, "bookDescriptionBox") ||
+    extractBookDescription(html) ||
     (typeof schema.description === "string" ? schema.description : "") ||
     (typeof schema.review?.reviewBody === "string" ? schema.review.reviewBody : "");
   const description = cleanText(descriptionHtml)
