@@ -435,9 +435,9 @@ function bookEntry(book, origin, key) {
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
   const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
+  // Keep the details feed as navigation only. Marking it as an acquisition
+  // makes Readest render a second, misleading "Download" action beside formats.
   const detailLink =
-    '<link rel="http://opds-spec.org/acquisition" href="' + xml(detailUrl) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details and download options"/>' +
     '<link rel="alternate" href="' + xml(detailUrl) +
     '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>';
 
@@ -631,7 +631,20 @@ const server = http.createServer(async (req, res) => {
         const job = Array.isArray(statusData.jobs) ? statusData.jobs.find(item => String(item.jobId) === String(result.jobId)) : null;
         if (!job) continue;
         if (job.status === "error") return send(res, 502, cleanText(job.message || "Z-Library conversion failed."));
-        if (job.status === "ok" && job.downloadUrl) { completedJob = job; break; }
+        if (job.status === "ok") {
+          // Z-Library may return the converted download URL inside an HTML
+          // message instead of a dedicated downloadUrl JSON field.
+          let convertedHref = job.downloadUrl || "";
+          if (!convertedHref && typeof job.message === "string") {
+            const hrefMatch = job.message.match(/href\\s*=\\s*["']([^"']*\\/dl\\/[^"']+)["']/i);
+            const pathMatch = job.message.match(/\\/dl\\/[A-Za-z0-9_-]+(?:\\?[^"'\\s<]*)?/i);
+            convertedHref = hrefMatch ? decode(hrefMatch[1]) : (pathMatch ? decode(pathMatch[0]) : "");
+          }
+          if (convertedHref) {
+            completedJob = { ...job, downloadUrl: convertedHref };
+            break;
+          }
+        }
       }
       if (!completedJob) return send(res, 504, "Z-Library conversion is still processing. Open the format link again shortly.");
 
