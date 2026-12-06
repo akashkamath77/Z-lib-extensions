@@ -392,7 +392,7 @@ const server = http.createServer(async (req, res) => {
       const conversionLinks = book.download && book.bookId
         ? book.conversions.map(format =>
             '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/convert?bookId=" + encodeURIComponent(book.bookId) +
-              "&path=" + encodeURIComponent(book.download) + "&format=" + encodeURIComponent(format) + "&key=" + encodeURIComponent(key)) +
+              "&path=" + encodeURIComponent(book.download) + "&book=" + encodeURIComponent(book.path) + "&format=" + encodeURIComponent(format) + "&key=" + encodeURIComponent(key)) +
             '" type="' + formatMime(format) + '" title="Convert to ' + xml(format.toUpperCase()) + '"/>'
           ).join("")
         : "";
@@ -437,8 +437,9 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === "/opds/convert") {
       const bookId = u.searchParams.get("bookId") || "";
       const path = u.searchParams.get("path") || "";
+      const bookPath = u.searchParams.get("book") || "";
       const format = (u.searchParams.get("format") || "").toLowerCase();
-      if (!/^\d+$/.test(bookId) || !/^\/dl\/[A-Za-z0-9_-]+$/.test(path) ||
+      if (!/^\d+$/.test(bookId) || !/^\/dl\/[A-Za-z0-9_-]+$/.test(path) || !allowedBookPath(bookPath) ||
           !["fb2", "pdf", "mobi", "txt", "rtf"].includes(format)) {
         return send(res, 400, "Invalid conversion request.");
       }
@@ -449,7 +450,7 @@ const server = http.createServer(async (req, res) => {
           "Accept": "application/json",
           "Content-Type": "application/json",
           "Origin": base,
-          "Referer": base + "/"
+          "Referer": base + bookPath
         },
         body: JSON.stringify({ method: "POST" })
       });
@@ -462,7 +463,7 @@ const server = http.createServer(async (req, res) => {
 
       const download = await upstream(base + path + "?convertedTo=" + encodeURIComponent(format), process.env, {
         method: "GET",
-        headers: { "Referer": base + "/" }
+        headers: { "Referer": base + bookPath }
       });
       if (!download.ok) return send(res, 502, "Converted file download failed: HTTP " + download.status + ".");
       const headers = {
