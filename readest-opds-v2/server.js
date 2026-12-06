@@ -273,7 +273,6 @@ function parseDetails(html, path, base) {
     ? [...tagBlock[1].matchAll(/<tag\b[^>]*>([\s\S]*?)<\/tag>/gi)].map(m => cleanText(m[1])).filter(Boolean)
     : [];
 
-  const anchors
   const schemaKeywords = Array.isArray(schema.keywords)
     ? schema.keywords
     : String(schema.keywords || schema.genre || "").split(/[,;|]/);
@@ -301,13 +300,13 @@ function parseDetails(html, path, base) {
   const fileInfo = properties.file || "";
   const format = (fileInfo.match(/\b(EPUB|PDF|MOBI|AZW3|FB2|DJVU|TXT|DOCX|RTF|HTML|CBZ|CBR)\b/i) || [])[1]?.toLowerCase() || "";
   const fileSize = (fileInfo.match(/\b\d+(?:\.\d+)?\s*(?:KB|MB|GB)\b/i) || [])[0] || "";
-  const isbn10 = properties.isbn_10 || "";
   if (!bookId) {
-    const idMatch = html.match(/\\bdata-book_id=['"](\\d+)['"]/i) ||
-      html.match(/\\bdata-book-id=['"](\\d+)['"]/i);
+    const idMatch = html.match(/\bdata-book_id=['"](\d+)['"]/i) ||
+      html.match(/\bdata-book-id=['"](\d+)['"]/i);
     if (idMatch) bookId = idMatch[1];
   }
 
+  const isbn10 = properties.isbn_10 || "";
   const isbn13 = properties.isbn_13 || schema.isbn || "";
   const categories = properties.categories || "";
   const language = properties.language || schema.inLanguage?.name || schema.inLanguage || "";
@@ -435,8 +434,6 @@ function bookEntry(book, origin, key) {
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
-
-  return "<entry><title>" + xml(book.title)    : "";
   const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
   const detailLink =
     '<link rel="http://opds-spec.org/acquisition" href="' + xml(detailUrl) +
