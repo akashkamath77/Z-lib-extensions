@@ -636,8 +636,8 @@ const server = http.createServer(async (req, res) => {
           // message instead of a dedicated downloadUrl JSON field.
           let convertedHref = job.downloadUrl || "";
           if (!convertedHref && typeof job.message === "string") {
-            const hrefMatch = job.message.match(/href\\s*=\\s*["']([^"']*\\/dl\\/[^"']+)["']/i);
-            const pathMatch = job.message.match(/\\/dl\\/[A-Za-z0-9_-]+(?:\\?[^"'\\s<]*)?/i);
+            const hrefMatch = job.message.match(/href\s*=\s*["']([^"']*\/dl\/[^"']+)["']/i);
+            const pathMatch = job.message.match(/\/dl\/[A-Za-z0-9_-]+(?:\?[^"'\s<]*)?/i);
             convertedHref = hrefMatch ? decode(hrefMatch[1]) : (pathMatch ? decode(pathMatch[0]) : "");
           }
           if (convertedHref) {
