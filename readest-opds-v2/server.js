@@ -373,8 +373,7 @@ const server = http.createServer(async (req, res) => {
         imageLinks + acquisition +
         (book.description ? '<dc:description>' + xml(book.description) + '</dc:description>' : "") +
         (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
-        (book.description ? '<content type="text">' + xml(book.description) + '</content>' : "") +
-        (metadata ? '<content type="text">' + xml(metadata) + '</content>' : "") +
+        ((book.description || metadata) ? '<content type="text">' + xml([book.description, metadata].filter(Boolean).join("\n\n")) + '</content>' : "") +
         '</entry></feed>';
       res.writeHead(200, xmlHeaders);
       return res.end(body);
