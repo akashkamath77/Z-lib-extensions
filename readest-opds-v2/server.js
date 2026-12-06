@@ -119,31 +119,52 @@ async function upstream(input, env, init = {}) {
 function parseCards(html, base) {
   const books = [];
   const seen = new Set();
-  const add = (href, title, image) => {
-    if (!href || !title) return;
+  const highResolutionCover = value => {
+    if (!value || /^(?:data:|blob:)/i.test(value)) return "";
+    try {
+      const image = new URL(value, base);
+      if (image.protocol !== "https:" || image.origin !== new URL(base).origin) return "";
+      // The HAR confirms the same cover identifier is served from covers300.
+      image.pathname = image.pathname.replace(/\/covers100\//i, "/covers300/");
+      return image.href;
+    } catch { return ""; }
+  };
+  const add = (href, cardAttrs, body) => {
+    if (!href) return;
     try {
       const url = new URL(href, base);
       if (url.origin !== new URL(base).origin || !allowedBookPath(url.pathname) || seen.has(url.pathname)) return;
-      const cleanTitle = cleanText(title);
-      if (!cleanTitle) return;
+      const titleNode = body.match(/<[^>]*slot=['"]title['"][^>]*>([\s\S]*?)<\/[\w:-]+>/i);
+      const title = cleanText(attr(cardAttrs, "data-title") || attr(cardAttrs, "title") || (titleNode && titleNode[1]) || "");
+      if (!title) return;
       seen.add(url.pathname);
-      let cover = "";
-      if (image && !/^(?:data:|blob:)/i.test(image)) {
-        const img = new URL(image, base);
-        if (img.protocol === "https:") cover = img.href;
-      }
-      books.push({ title: cleanTitle, path: url.pathname, cover });
+
+      const imageNode = body.match(/<z-cover\b[^>]*>[\s\S]*?<img\b([^>]*)>/i) || body.match(/<img\b([^>]*)>/i);
+      const rawCover = attr(cardAttrs, "data-cover") || attr(cardAttrs, "cover") ||
+        (imageNode ? (attr(imageNode[1], "src") || attr(imageNode[1], "data-src")) : "");
+      const book = {
+        title,
+        path: url.pathname,
+        cover: highResolutionCover(rawCover),
+        author: cleanText(attr(cardAttrs, "data-author")),
+        publisher: cleanText(attr(cardAttrs, "data-publisher")),
+        year: cleanText(attr(cardAttrs, "data-year")),
+        language: cleanText(attr(cardAttrs, "data-language")),
+        format: cleanText(attr(cardAttrs, "data-extension")).toLowerCase(),
+        fileSize: cleanText(attr(cardAttrs, "data-filesize")),
+        rating: cleanText(attr(cardAttrs, "data-rating")),
+        quality: cleanText(attr(cardAttrs, "data-quality")),
+        isbn: cleanText(attr(cardAttrs, "data-isbn")),
+        bookId: cleanText(attr(cardAttrs, "data-id"))
+      };
+      books.push(book);
     } catch {}
   };
 
   const cards = /<z-bookcard\b([^>]*)>([\s\S]*?)<\/z-bookcard>/gi;
   let match;
   while ((match = cards.exec(html)) && books.length < MAX_RESULTS) {
-    const body = match[2];
-    const title = body.match(/<[^>]*slot=['"]title['"][^>]*>([\s\S]*?)<\/[\w:-]+>/i);
-    const image = body.match(/<z-cover\b[^>]*>[\s\S]*?<img\b([^>]*)>/i) || body.match(/<img\b([^>]*)>/i);
-    const imageSource = image ? (attr(image[1], "src") || attr(image[1], "data-src")) : "";
-    add(attr(match[1], "href"), title ? title[1] : attr(match[1], "title"), imageSource || attr(match[1], "cover"));
+    add(attr(match[1], "href"), match[1], match[2]);
   }
 
   if (!books.length) {
@@ -151,14 +172,15 @@ function parseCards(html, base) {
     while ((match = links.exec(html)) && books.length < MAX_RESULTS) {
       const img = match[3].match(/<img\b[^>]*(?:data-src|src)=['"]([^'"]+)['"][^>]*>/i);
       const cover = match[3].match(/<z-cover\b[^>]*title=['"]([^'"]+)['"]/i);
-      add(match[2], cover ? cover[1] : attr(match[1], "title") || cleanText(match[3]), img ? img[1] : "");
+      const fallbackAttrs = 'data-title="' + xml(attr(match[1], "title") || cleanText(match[3])) + '"' +
+        (img ? ' data-cover="' + xml(img[1]) + '"' : "");
+      add(match[2], fallbackAttrs, match[3]);
     }
   }
   if (!books.length && /nothing (?:has been|was) found|no (?:books|results) found|no results matching/i.test(cleanText(html))) return [];
   if (!books.length) throw new Error("Search page contained no recognizable book cards. Z-Library may have changed its page layout.");
   return books;
 }
-
 function parseDetails(html, path, base) {
   const title = cleanText(html.match(/<h1[^>]*class=['"][^'"]*book-title[^'"]*['"][^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "");
   const author = cleanText(html.match(/<i[^>]*class=['"][^'"]*\bauthors\b[^'"]*['"][^>]*>([\s\S]*?)<\/i>/i)?.[1] || "");
@@ -252,7 +274,7 @@ function parseDetails(html, path, base) {
 
 function feed(title, self, entries, extra = "") {
   return '<?xml version="1.0" encoding="UTF-8"?>' +
-    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">' +
+    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
     "<id>" + xml(self) + "</id><title>" + xml(title) + "</title><updated>" + new Date().toISOString() + "</updated>" +
     '<link rel="self" href="' + xml(self) + '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>' +
     extra + entries.join("") + "</feed>";
@@ -263,7 +285,24 @@ function bookEntry(book, origin, key) {
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
+  const metadata = [
+    book.publisher && "Publisher: " + book.publisher,
+    book.year && "Year: " + book.year,
+    book.language && "Language: " + book.language,
+    book.format && "Format: " + book.format.toUpperCase(),
+    book.fileSize && "File size: " + book.fileSize,
+    book.rating && "Rating: " + book.rating,
+    book.quality && "Quality: " + book.quality,
+    book.isbn && "ISBN: " + book.isbn
+  ].filter(Boolean).join(" · ");
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
+    (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
+    (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
+    (book.year ? "<dc:date>" + xml(book.year) + "</dc:date>" : "") +
+    (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
+    (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
+    (book.format ? "<category term=\"" + xml(book.format) + "\" label=\"Format\"/>" : "") +
+    (metadata ? '<summary type="text">' + xml(metadata) + "</summary>" : "") +
     cover + '<link rel="http://opds-spec.org/acquisition" href="' + xml(detail) +
     '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Open book details and download options"/>' +
     '<link rel="alternate" href="' + xml(detail) +
