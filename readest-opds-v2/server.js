@@ -600,66 +600,106 @@ const server = http.createServer(async (req, res) => {
         return send(res, 400, "Invalid conversion request.");
       }
 
+      const referer = base + bookPath;
       const conversion = await upstream(base + "/papi/book/" + bookId + "/file-conversion/" + format, process.env, {
         method: "POST",
         headers: {
           "Accept": "application/json",
           "Content-Type": "application/json",
           "Origin": base,
-          "Referer": base + bookPath
+          "Referer": referer
         },
         body: JSON.stringify({ method: "POST" })
       });
       const conversionText = await conversion.text();
       let result = {};
       try { result = JSON.parse(conversionText); } catch {}
-      if (!conversion.ok || result.success !== 1 || !result.jobId) {
-        return send(res, 502, cleanText(result.error || conversionText || "Z-Library conversion failed."));
+      const jobId = result.jobId ?? result.job_id ?? result.id ?? result.job?.jobId ?? result.job?.id;
+      if (!conversion.ok || result.success !== 1 || !jobId) {
+        const detail = cleanText(result.error || result.message || conversionText);
+        return send(res, 502, "Z-Library could not start " + format.toUpperCase() + " conversion (HTTP " +
+          conversion.status + "). " + (detail || "No job ID was returned."));
       }
 
-      // Z-Library conversion is asynchronous. Poll its jobs endpoint until
-      // this exact job is complete, then follow the download URL it returns.
+      // Poll only this conversion job. Z-Library has returned the converted
+      // /dl/ URL in the HTML message, rather than a JSON downloadUrl field.
       let completedJob = null;
+      let lastJobStatus = "pending";
       for (let attempt = 0; attempt < 30; attempt++) {
         if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
         const statusResponse = await upstream(base + "/papi/book/" + bookId + "/file-conversion/jobs", process.env, {
-          headers: { "Accept": "application/json", "Referer": base + bookPath }
+          headers: { "Accept": "application/json", "Referer": referer }
         });
-        if (!statusResponse.ok) continue;
+        if (!statusResponse.ok) {
+          lastJobStatus = "job-status endpoint returned HTTP " + statusResponse.status;
+          continue;
+        }
         let statusData = {};
-        try { statusData = await statusResponse.json(); } catch {}
-        const job = Array.isArray(statusData.jobs) ? statusData.jobs.find(item => String(item.jobId) === String(result.jobId)) : null;
-        if (!job) continue;
-        if (job.status === "error") return send(res, 502, cleanText(job.message || "Z-Library conversion failed."));
-        if (job.status === "ok") {
-          // Z-Library may return the converted download URL inside an HTML
-          // message instead of a dedicated downloadUrl JSON field.
-          let convertedHref = job.downloadUrl || "";
-          if (!convertedHref && typeof job.message === "string") {
-            const hrefMatch = job.message.match(/href\s*=\s*["']([^"']*\/dl\/[^"']+)["']/i);
-            const pathMatch = job.message.match(/\/dl\/[A-Za-z0-9_-]+(?:\?[^"'\s<]*)?/i);
+        try { statusData = await statusResponse.json(); } catch {
+          lastJobStatus = "job-status endpoint returned invalid JSON";
+          continue;
+        }
+        const jobs = Array.isArray(statusData.jobs) ? statusData.jobs :
+          Array.isArray(statusData.data?.jobs) ? statusData.data.jobs :
+          Array.isArray(statusData) ? statusData : [];
+        const job = jobs.find(item =>
+          String(item.jobId ?? item.job_id ?? item.id) === String(jobId)
+        );
+        if (!job) {
+          lastJobStatus = "conversion job not present in job list";
+          continue;
+        }
+        const state = String(job.status || job.state || "").toLowerCase();
+        lastJobStatus = state || "unknown";
+        if (["error", "failed", "failure"].includes(state)) {
+          const detail = cleanText(job.message || job.error || "");
+          return send(res, 502, "Z-Library " + format.toUpperCase() + " conversion failed. " +
+            (detail || "The conversion job reported an error."));
+        }
+        if (["ok", "success", "completed", "complete", "done"].includes(state)) {
+          let convertedHref = job.downloadUrl || job.download_url || job.url || "";
+          const message = String(job.message || job.html || "");
+          if (!convertedHref) {
+            const hrefMatch = message.match(/href\s*=\s*["']([^"']*\/dl\/[^"']+)["']/i);
+            const pathMatch = message.match(/\/dl\/[A-Za-z0-9_-]+(?:\?[^"'\s<]*)?/i);
             convertedHref = hrefMatch ? decode(hrefMatch[1]) : (pathMatch ? decode(pathMatch[0]) : "");
           }
           if (convertedHref) {
             completedJob = { ...job, downloadUrl: convertedHref };
             break;
           }
+          lastJobStatus = "job completed but returned no converted-file URL";
         }
       }
-      if (!completedJob) return send(res, 504, "Z-Library conversion is still processing. Open the format link again shortly.");
+      if (!completedJob) {
+        return send(res, 504, "Z-Library " + format.toUpperCase() +
+          " conversion did not return a file within 60 seconds (last status: " + lastJobStatus + ").");
+      }
 
-      const downloadTarget = new URL(completedJob.downloadUrl, base);
+      let downloadTarget;
+      try { downloadTarget = new URL(decode(completedJob.downloadUrl), base); }
+      catch { return send(res, 502, "Z-Library returned an unreadable converted-file URL."); }
       if (downloadTarget.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(downloadTarget.pathname)) {
         return send(res, 502, "Z-Library returned an invalid converted-file URL.");
       }
       const download = await upstream(downloadTarget.href, process.env, {
-        headers: { "Referer": base + bookPath }
+        headers: { "Referer": referer }
       });
-      if (!download.ok) return send(res, 502, "Converted file download failed: HTTP " + download.status + ".");
+      if (!download.ok) {
+        return send(res, 502, "Converted " + format.toUpperCase() + " file download failed: HTTP " +
+          download.status + ".");
+      }
+      const contentType = download.headers.get("content-type") || "";
+      if (/text\/html|application\/json/i.test(contentType)) {
+        const diagnostic = cleanText((await download.clone().text()).slice(0, 1200));
+        return send(res, 502, "Z-Library returned a web page instead of the converted " +
+          format.toUpperCase() + " file. " + (diagnostic || "The response was HTML/JSON."));
+      }
       const headers = {
-        "Content-Type": download.headers.get("content-type") || formatMime(format),
+        "Content-Type": formatMime(format),
         "Cache-Control": "no-store",
-        "Content-Disposition": 'attachment; filename="' + (bookPath.split("/").pop().replace(/\.html$/i, "") || "book") + "." + format + '"'
+        "Content-Disposition": 'attachment; filename="' +
+          (bookPath.split("/").pop().replace(/\.html$/i, "") || "book") + "." + format + '"'
       };
       const length = download.headers.get("content-length");
       if (length) headers["Content-Length"] = length;
