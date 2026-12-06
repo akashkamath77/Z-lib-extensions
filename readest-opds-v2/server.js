@@ -18,9 +18,27 @@ function decode(value = "") {
     .replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
 }
 function cleanText(value = "") {
-  return decode(String(value).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  return decode(String(value).replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, "")
+    .replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, "")
+    .replace(/<[^>]+>/g, " ").replace(/\\s+/g, " ").trim());
+}
+function sanitizeDescription(value = "") {
+  let html = String(value).replace(/<!--[\\s\\S]*?-->/g, "")
+    .replace(/<(script|style|iframe|object|form)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi, "");
+  const allowed = new Set(["p","br","strong","b","em","i","u","ul","ol","li","blockquote","sub","sup","a"]);
+  return html.replace(/<\\/?([a-z0-9]+)\\b([^>]*)>/gi, (tag, rawName, attrs) => {
+    const name = rawName.toLowerCase();
+    if (!allowed.has(name)) return "";
+    if (/^<\\s*\\//.test(tag)) return "</" + name + ">";
+    if (name === "br") return "<br/>";
+    if (name !== "a") return "<" + name + ">";
+    const href = attr(attrs, "href");
+    try {
+      const url = new URL(decode(href));
+      if (!href || !["https:", "http:"].includes(url.protocol)) return "<a>";
+      return '<a href="' + xml(url.href) + '" rel="noopener noreferrer">';
+    } catch { return "<a>"; }
+  }).trim();
 }
 function attr(source = "", name) {
   const match = source.match(new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
@@ -245,8 +263,9 @@ function parseDetails(html, path, base) {
     extractBookDescription(html) ||
     (typeof schema.description === "string" ? schema.description : "") ||
     (typeof schema.review?.reviewBody === "string" ? schema.review.reviewBody : "");
-  const description = cleanText(descriptionHtml)
-    .replace(/\s+([,.;:!?])/g, "$1")
+  const description = sanitizeDescription(descriptionHtml);
+  const descriptionText = cleanText(descriptionHtml)
+    .replace(/\\s+([,.;:!?])/g, "$1")
     .trim();
 
   const tagBlock = html.match(/<z-tags\b[^>]*>([\s\S]*?)<\/z-tags>/i);
@@ -267,9 +286,9 @@ function parseDetails(html, path, base) {
     } catch {}
   }
 
-  const conversions = [...html.matchAll(/<a\b([^>]*class=['"][^'"]*\bconverterLink\b[^'"]*['"][^>]*)>/gi)]
+  const conversions = [...html.matchAll(/<a\\b([^>]*class=['"][^'"]*\\bconverterLink\\b[^'"]*['"][^>]*)>/gi)]
     .map(match => attr(match[1], "data-convert_to").toLowerCase())
-    .filter((format, index, all) => ["fb2", "pdf", "mobi", "txt", "rtf"].includes(format) && all.indexOf(format) === index);
+    .filter((format, index, all) => ["epub", "fb2", "pdf", "mobi", "txt", "rtf"].includes(format) && all.indexOf(format) === index);
 
   const fileInfo = properties.file || "";
   const format = (fileInfo.match(/\b(EPUB|PDF|MOBI|AZW3|FB2|DJVU|TXT|DOCX|RTF|HTML|CBZ|CBR)\b/i) || [])[1]?.toLowerCase() || "";
@@ -296,15 +315,17 @@ function parseDetails(html, path, base) {
     isbn: String(isbn13 || isbn10 || ""),
     isbn10, isbn13: String(isbn13),
     tags,
-    description
-  };
+    description,
+    descriptionText,
+    hash: (path.split("/")[2] || "")
+  };  };
 }
 
 
 
 function feed(title, self, entries, extra = "") {
   return '<?xml version="1.0" encoding="UTF-8"?>' +
-    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:dc="http://purl.org/dc/terms/">' +
     "<id>" + xml(self) + "</id><title>" + xml(title) + "</title><updated>" + new Date().toISOString() + "</updated>" +
     '<link rel="self" href="' + xml(self) + '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>' +
     extra + entries.join("") + "</feed>";
@@ -318,14 +339,12 @@ function bookEntry(book, origin, key) {
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
     (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
-    (book.year ? "<dc:date>" + xml(book.year) + "</dc:date>" : "") +
+    (book.year ? "<dc:issued>" + xml(book.year) + "</dc:issued>" : "") +
     (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
     (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
-    (book.format ? "<category term=\"" + xml(book.format) + "\" label=\"Format\"/>" : "") +
     cover + '<link rel="http://opds-spec.org/acquisition" href="' + xml(detail) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Open book details and download options"/>' +
-    '<link rel="alternate" href="' + xml(detail) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/></entry>';
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details"/>' +
+    "</entry>";
 }
 function send(res, status, body, type = "text/plain; charset=utf-8") {
   res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" });
@@ -395,37 +414,66 @@ const server = http.createServer(async (req, res) => {
       const book = parseDetails(html, path, base);
       if (!book.title) return send(res, 502, "Could not parse the book details page.");
       if (book.language && !/^english$/i.test(book.language)) return send(res, 404, "This catalogue currently lists English-language books only.");
+
+      // Z-Library's "Other formats" list is loaded from this endpoint using
+      // the public book hash (not the numeric book ID).
+      book.otherFormats = [];
+      if (book.hash) {
+        try {
+          const formatsResponse = await upstream(base + "/papi/book/" + encodeURIComponent(book.hash) + "/formats", process.env, {
+            headers: { "Accept": "application/json", "Referer": base + path }
+          });
+          if (formatsResponse.ok) {
+            const formatsData = await formatsResponse.json();
+            if (Array.isArray(formatsData.books)) book.otherFormats = formatsData.books;
+          }
+        } catch {}
+      }
+
       const acquisition = book.download
-        ? '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key)) +
-          '" type="' + formatMime(book.format) + '" title="Download ' + xml(book.format ? book.format.toUpperCase() : "book") + '"/>'
+        ? '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key)) +
+          '" type="' + formatMime(book.format) + '" title="' + xml(book.format ? book.format.toUpperCase() : "Download") + '"/>'
         : "";
+
+      const otherFormatLinks = book.otherFormats.map(item => {
+        const extension = String(item.extension || "").toLowerCase();
+        let source;
+        try { source = new URL(item.dl || "", base); } catch { return ""; }
+        if (!/^[a-z0-9]{2,8}$/.test(extension) || source.origin !== base || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(source.pathname)) return "";
+        const target = origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&key=" + encodeURIComponent(key);
+        return '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(target) +
+          '" type="' + formatMime(extension) + '" title="' + xml(extension.toUpperCase()) + '"/>';
+      }).join("");
+
       const conversionLinks = book.download && book.bookId
         ? book.conversions.map(format =>
-            '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/convert?bookId=" + encodeURIComponent(book.bookId) +
+            '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(origin + "/opds/convert?bookId=" + encodeURIComponent(book.bookId) +
               "&path=" + encodeURIComponent(book.download) + "&book=" + encodeURIComponent(book.path) + "&format=" + encodeURIComponent(format) + "&key=" + encodeURIComponent(key)) +
-            '" type="' + formatMime(format) + '" title="Convert to ' + xml(format.toUpperCase()) + '"/>'
+            '" type="' + formatMime(format) + '" title="' + xml(format.toUpperCase()) + '"/>'
           ).join("")
         : "";
-      const summary = book.description || "";
+
       const imageLinks = book.cover
         ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
           '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
         : "";
+      const subjects = [...new Set([...(book.categories ? String(book.categories).split(/[,;|]/).map(s => s.trim()) : []), ...(book.tags || [])].filter(Boolean))];
+      const subjectTags = subjects.map(tag =>
+        '<category term="' + xml(tag) + '"/><dc:subject>' + xml(tag) + '</dc:subject>'
+      ).join("");
+      const summary = (book.descriptionText || "").slice(0, 500);
       const body = '<?xml version="1.0" encoding="UTF-8"?>' +
-        '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/"><id>' + xml(base + path) + '</id><title>' + xml(book.title) +
+        '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/"><id>' + xml(base + path) + '</id><title>' + xml(book.title) +
         '</title><updated>' + new Date().toISOString() + '</updated><entry><title>' + xml(book.title) + '</title><id>' + xml(base + path) +
         '</id><updated>' + new Date().toISOString() + '</updated>' +
         (book.author ? '<author><name>' + xml(book.author) + '</name></author>' : "") +
         (book.publisher ? '<dc:publisher>' + xml(book.publisher) + '</dc:publisher>' : "") +
-        (book.year ? '<dc:date>' + xml(book.year) + '</dc:date>' : "") +
+        (book.year ? '<dc:issued>' + xml(book.year) + '</dc:issued>' : "") +
         (book.language ? '<dc:language>' + xml(book.language) + '</dc:language>' : "") +
         (book.isbn ? '<dc:identifier>' + xml(book.isbn) + '</dc:identifier>' : "") +
-        (book.categories ? '<dc:subject>' + xml(book.categories) + '</dc:subject>' : "") +
-        (book.tags || []).map(tag => '<dc:subject>' + xml(tag) + '</dc:subject>').join("") +
-        imageLinks + acquisition + conversionLinks +
-        (book.description ? '<dc:description>' + xml(book.description) + '</dc:description>' : "") +
+        subjectTags + imageLinks + acquisition + otherFormatLinks + conversionLinks +
         (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
-        (book.description ? '<content type="text">' + xml(book.description) + '</content>' : "") +
+        (book.description ? '<content type="html">' + xml(book.description) + '</content>' : "") +
         '</entry></feed>';
       res.writeHead(200, xmlHeaders);
       return res.end(body);
@@ -436,8 +484,8 @@ const server = http.createServer(async (req, res) => {
       const path = u.searchParams.get("path") || "";
       const bookPath = u.searchParams.get("book") || "";
       const format = (u.searchParams.get("format") || "").toLowerCase();
-      if (!/^\d+$/.test(bookId) || !/^\/dl\/[A-Za-z0-9_-]+$/.test(path) || !allowedBookPath(bookPath) ||
-          !["fb2", "pdf", "mobi", "txt", "rtf"].includes(format)) {
+      if (!/^\\d+$/.test(bookId) || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(path) || !allowedBookPath(bookPath) ||
+          !["epub", "fb2", "pdf", "mobi", "txt", "rtf"].includes(format)) {
         return send(res, 400, "Invalid conversion request.");
       }
 
@@ -454,23 +502,43 @@ const server = http.createServer(async (req, res) => {
       const conversionText = await conversion.text();
       let result = {};
       try { result = JSON.parse(conversionText); } catch {}
-      if (!conversion.ok || result.success !== 1 || (result.znotifyType && result.znotifyType !== "info")) {
+      if (!conversion.ok || result.success !== 1 || !result.jobId) {
         return send(res, 502, cleanText(result.error || conversionText || "Z-Library conversion failed."));
       }
 
-      const download = await upstream(base + path + "?convertedTo=" + encodeURIComponent(format), process.env, {
-        method: "GET",
+      // Z-Library conversion is asynchronous. Poll its jobs endpoint until
+      // this exact job is complete, then follow the download URL it returns.
+      let completedJob = null;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
+        const statusResponse = await upstream(base + "/papi/book/" + bookId + "/file-conversion/jobs", process.env, {
+          headers: { "Accept": "application/json", "Referer": base + bookPath }
+        });
+        if (!statusResponse.ok) continue;
+        let statusData = {};
+        try { statusData = await statusResponse.json(); } catch {}
+        const job = Array.isArray(statusData.jobs) ? statusData.jobs.find(item => String(item.jobId) === String(result.jobId)) : null;
+        if (!job) continue;
+        if (job.status === "error") return send(res, 502, cleanText(job.message || "Z-Library conversion failed."));
+        if (job.status === "ok" && job.downloadUrl) { completedJob = job; break; }
+      }
+      if (!completedJob) return send(res, 504, "Z-Library conversion is still processing. Open the format link again shortly.");
+
+      const downloadTarget = new URL(completedJob.downloadUrl, base);
+      if (downloadTarget.origin !== base || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(downloadTarget.pathname)) {
+        return send(res, 502, "Z-Library returned an invalid converted-file URL.");
+      }
+      const download = await upstream(downloadTarget.href, process.env, {
         headers: { "Referer": base + bookPath }
       });
       if (!download.ok) return send(res, 502, "Converted file download failed: HTTP " + download.status + ".");
       const headers = {
         "Content-Type": download.headers.get("content-type") || formatMime(format),
-        "Cache-Control": "no-store"
+        "Cache-Control": "no-store",
+        "Content-Disposition": 'attachment; filename="' + (bookPath.split("/").pop().replace(/\\.html$/i, "") || "book") + "." + format + '"'
       };
       const length = download.headers.get("content-length");
-      const disposition = download.headers.get("content-disposition");
       if (length) headers["Content-Length"] = length;
-      if (disposition) headers["Content-Disposition"] = disposition;
       res.writeHead(200, headers);
       if (download.body) Readable.fromWeb(download.body).pipe(res);
       else res.end();
@@ -479,8 +547,10 @@ const server = http.createServer(async (req, res) => {
 
     if (u.pathname === "/opds/download") {
       const path = u.searchParams.get("path") || "";
-      if (!/^\/dl\/[A-Za-z0-9_-]+$/.test(path)) return send(res, 400, "Invalid download path.");
-      const response = await upstream(base + path, process.env, { method: "GET" });
+      let target;
+      try { target = new URL(path, base); } catch { return send(res, 400, "Invalid download path."); }
+      if (target.origin !== base || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(target.pathname)) return send(res, 400, "Invalid download path.");
+      const response = await upstream(target.href, process.env, { method: "GET" });
       if (!response.ok) return send(res, 502, "Download failed: HTTP " + response.status + ".");
       const headers = {
         "Content-Type": response.headers.get("content-type") || "application/octet-stream",
