@@ -318,7 +318,7 @@ function parseDetails(html, path, base) {
     description,
     descriptionText,
     hash: (path.split("/")[2] || "")
-  };  };
+  };
 }
 
 
