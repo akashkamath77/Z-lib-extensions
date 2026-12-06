@@ -123,7 +123,7 @@ function parseCards(html, base) {
     if (!value || /^(?:data:|blob:)/i.test(value)) return "";
     try {
       const image = new URL(value, base);
-      if (image.protocol !== "https:" || image.origin !== new URL(base).origin) return "";
+      if (image.protocol !== "https:") return "";
       // The HAR confirms the same cover identifier is served from covers300.
       image.pathname = image.pathname.replace(/\/covers100\//i, "/covers300/");
       return image.href;
