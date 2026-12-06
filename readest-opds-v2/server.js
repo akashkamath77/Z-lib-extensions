@@ -284,6 +284,36 @@ function parseDetails(html, path, base) {
   };
 }
 
+
+async function parseAlternateFormats(book, base, env) {
+  const hash = book.path.match(/^\\/book\\/([^/]+)/i)?.[1];
+  if (!hash) return [];
+  try {
+    const response = await upstream(base + "/papi/book/" + encodeURIComponent(hash) + "/formats", env, {
+      headers: { "Accept": "application/json", "Referer": base + book.path }
+    });
+    if (!response.ok) return [];
+    const data = await response.json();
+    if (!Array.isArray(data.books)) return [];
+
+    const alternatives = [];
+    for (const copy of data.books.slice(0, 8)) {
+      let page;
+      try { page = new URL(copy.page, base); } catch { continue; }
+      if (page.origin !== new URL(base).origin || !allowedBookPath(page.pathname) || page.pathname === book.path) continue;
+      const pageResponse = await upstream(page.href, env, {
+        headers: { "Referer": base + book.path }
+      });
+      if (!pageResponse.ok) continue;
+      const alternate = parseDetails(await pageResponse.text(), page.pathname, base);
+      if (alternate.download && alternate.format) alternatives.push(alternate);
+    }
+    return alternatives;
+  } catch {
+    return [];
+  }
+}
+
 function feed(title, self, entries, extra = "") {
   return '<?xml version="1.0" encoding="UTF-8"?>' +
     '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
@@ -384,6 +414,7 @@ const server = http.createServer(async (req, res) => {
       if (!response.ok) return send(res, 502, "Z-Library returned HTTP " + response.status + ".");
       const book = parseDetails(html, path, base);
       if (!book.title) return send(res, 502, "Could not parse the book details page.");
+      const alternateBooks = await parseAlternateFormats(book, base, process.env);
       if (book.language && !/^english$/i.test(book.language)) return send(res, 404, "This catalogue currently lists English-language books only.");
       const acquisition = book.download
         ? '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key)) +
@@ -396,6 +427,12 @@ const server = http.createServer(async (req, res) => {
             '" type="' + formatMime(format) + '" title="Convert to ' + xml(format.toUpperCase()) + '"/>'
           ).join("")
         : "";
+      const alternateAcquisitions = alternateBooks.map(alternate =>
+        '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/download?path=" +
+          encodeURIComponent(alternate.download) + "&key=" + encodeURIComponent(key)) +
+        '" type="' + formatMime(alternate.format) + '" title="Download alternate ' +
+        xml(alternate.format.toUpperCase()) + '"/>'
+      ).join("");
       const p = book.properties || {};
       const metadata = [
         book.publisher && "Publisher: " + book.publisher,
@@ -425,7 +462,7 @@ const server = http.createServer(async (req, res) => {
         (book.isbn ? '<dc:identifier>' + xml(book.isbn) + '</dc:identifier>' : "") +
         (book.categories ? '<dc:subject>' + xml(book.categories) + '</dc:subject>' : "") +
         (book.tags || []).map(tag => '<dc:subject>' + xml(tag) + '</dc:subject>').join("") +
-        imageLinks + acquisition + conversionLinks +
+        imageLinks + acquisition + alternateAcquisitions + conversionLinks +
         (book.description ? '<dc:description>' + xml(book.description) + '</dc:description>' : "") +
         (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
         ((book.description || metadata) ? '<content type="text">' + xml([book.description, metadata].filter(Boolean).join("\n\n")) + '</content>' : "") +
