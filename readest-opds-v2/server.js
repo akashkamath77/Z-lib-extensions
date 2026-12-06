@@ -26,6 +26,24 @@ function attr(source = "", name) {
   const match = source.match(new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
   return match ? decode(match[2]) : "";
 }
+function elementInnerHtmlById(html, id) {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const opening = new RegExp("<div\\b(?=[^>]*\\bid=['\\"]" + escaped + "['\\"])[^>]*>", "i");
+  const match = opening.exec(html);
+  if (!match) return "";
+  const start = match.index + match[0].length;
+  const tags = /<\\/?div\\b[^>]*>/gi;
+  tags.lastIndex = start;
+  let depth = 1;
+  let token;
+  while ((token = tags.exec(html))) {
+    if (/^<\\s*\\//.test(token[0])) depth--;
+    else if (!/\\/\\s*>$/.test(token[0])) depth++;
+    if (depth === 0) return html.slice(start, token.index);
+  }
+  return "";
+}
+
 function allowedBookPath(path) {
   return /^\/book\/[^/]+\/.+\.html$/i.test(path);
 }
@@ -226,7 +244,7 @@ function parseDetails(html, path, base) {
   } catch {}
 
   const descriptionHtml =
-    html.match(/<div\b[^>]*id=['"]bookDescriptionBox['"][^>]*>([\s\S]*?)<\/div>/i)?.[1] ||
+    elementInnerHtmlById(html, "bookDescriptionBox") ||
     (typeof schema.description === "string" ? schema.description : "") ||
     (typeof schema.review?.reviewBody === "string" ? schema.review.reviewBody : "");
   const description = cleanText(descriptionHtml)
@@ -285,34 +303,6 @@ function parseDetails(html, path, base) {
 }
 
 
-async function parseAlternateFormats(book, base, env) {
-  const hash = book.path.match(/^\/book\/([^/]+)/i)?.[1];
-  if (!hash) return [];
-  try {
-    const response = await upstream(base + "/papi/book/" + encodeURIComponent(hash) + "/formats", env, {
-      headers: { "Accept": "application/json", "Referer": base + book.path }
-    });
-    if (!response.ok) return [];
-    const data = await response.json();
-    if (!Array.isArray(data.books)) return [];
-
-    const alternatives = [];
-    for (const copy of data.books.slice(0, 8)) {
-      let page;
-      try { page = new URL(copy.page, base); } catch { continue; }
-      if (page.origin !== new URL(base).origin || !allowedBookPath(page.pathname) || page.pathname === book.path) continue;
-      const pageResponse = await upstream(page.href, env, {
-        headers: { "Referer": base + book.path }
-      });
-      if (!pageResponse.ok) continue;
-      const alternate = parseDetails(await pageResponse.text(), page.pathname, base);
-      if (alternate.download && alternate.format) alternatives.push(alternate);
-    }
-    return alternatives;
-  } catch {
-    return [];
-  }
-}
 
 function feed(title, self, entries, extra = "") {
   return '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -327,13 +317,6 @@ function bookEntry(book, origin, key) {
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
-  const metadata = [
-    book.publisher && "Publisher: " + book.publisher,
-    book.year && "Year: " + book.year,
-    book.language && "Language: " + book.language,
-    book.format && "Format: " + book.format.toUpperCase(),
-    book.fileSize && "File size: " + book.fileSize
-  ].filter(Boolean).join(" · ");
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
     (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
@@ -341,7 +324,6 @@ function bookEntry(book, origin, key) {
     (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
     (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
     (book.format ? "<category term=\"" + xml(book.format) + "\" label=\"Format\"/>" : "") +
-    (metadata ? '<summary type="text">' + xml(metadata) + "</summary>" : "") +
     cover + '<link rel="http://opds-spec.org/acquisition" href="' + xml(detail) +
     '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Open book details and download options"/>' +
     '<link rel="alternate" href="' + xml(detail) +
@@ -414,7 +396,6 @@ const server = http.createServer(async (req, res) => {
       if (!response.ok) return send(res, 502, "Z-Library returned HTTP " + response.status + ".");
       const book = parseDetails(html, path, base);
       if (!book.title) return send(res, 502, "Could not parse the book details page.");
-      const alternateBooks = await parseAlternateFormats(book, base, process.env);
       if (book.language && !/^english$/i.test(book.language)) return send(res, 404, "This catalogue currently lists English-language books only.");
       const acquisition = book.download
         ? '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key)) +
@@ -427,26 +408,7 @@ const server = http.createServer(async (req, res) => {
             '" type="' + formatMime(format) + '" title="Convert to ' + xml(format.toUpperCase()) + '"/>'
           ).join("")
         : "";
-      const alternateAcquisitions = alternateBooks.map(alternate =>
-        '<link rel="http://opds-spec.org/acquisition" href="' + xml(origin + "/opds/download?path=" +
-          encodeURIComponent(alternate.download) + "&key=" + encodeURIComponent(key)) +
-        '" type="' + formatMime(alternate.format) + '" title="Download alternate ' +
-        xml(alternate.format.toUpperCase()) + '"/>'
-      ).join("");
-      const p = book.properties || {};
-      const metadata = [
-        book.publisher && "Publisher: " + book.publisher,
-        book.year && "Year: " + book.year,
-        book.edition && "Edition: " + book.edition,
-        book.language && "Language: " + book.language,
-        book.pages && "Pages: " + book.pages,
-        book.categories && "Categories: " + book.categories,
-        book.isbn10 && "ISBN-10: " + book.isbn10,
-        book.isbn13 && "ISBN-13: " + book.isbn13,
-        book.format && "Format: " + book.format.toUpperCase(),
-        book.fileSize && "File size: " + book.fileSize
-      ].filter(Boolean).join("\n");
-      const summary = book.description || metadata;
+      const summary = book.description || "";
       const imageLinks = book.cover
         ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
           '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
@@ -462,10 +424,10 @@ const server = http.createServer(async (req, res) => {
         (book.isbn ? '<dc:identifier>' + xml(book.isbn) + '</dc:identifier>' : "") +
         (book.categories ? '<dc:subject>' + xml(book.categories) + '</dc:subject>' : "") +
         (book.tags || []).map(tag => '<dc:subject>' + xml(tag) + '</dc:subject>').join("") +
-        imageLinks + acquisition + alternateAcquisitions + conversionLinks +
+        imageLinks + acquisition + conversionLinks +
         (book.description ? '<dc:description>' + xml(book.description) + '</dc:description>' : "") +
         (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
-        ((book.description || metadata) ? '<content type="text">' + xml([book.description, metadata].filter(Boolean).join("\n\n")) + '</content>' : "") +
+        (book.description ? '<content type="text">' + xml(book.description) + '</content>' : "") +
         '</entry></feed>';
       res.writeHead(200, xmlHeaders);
       return res.end(body);
