@@ -434,12 +434,10 @@ function bookEntry(book, origin, key) {
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
-  // Keep the book-details feed as navigation, not as a second acquisition
-  // action. This preserves the full metadata/download-options fallback.
   const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
   const detailLink =
     '<link rel="http://opds-spec.org/acquisition" href="' + xml(detailUrl) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details and formats"/>' +
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details and download options"/>' +
     '<link rel="alternate" href="' + xml(detailUrl) +
     '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>';
 
