@@ -18,18 +18,18 @@ function decode(value = "") {
     .replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
 }
 function cleanText(value = "") {
-  return decode(String(value).replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, "")
-    .replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, "")
-    .replace(/<[^>]+>/g, " ").replace(/\\s+/g, " ").trim());
+  return decode(String(value).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
 }
 function sanitizeDescription(value = "") {
-  let html = String(value).replace(/<!--[\\s\\S]*?-->/g, "")
-    .replace(/<(script|style|iframe|object|form)\\b[^>]*>[\\s\\S]*?<\\/\\1>/gi, "");
+  let html = String(value).replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|iframe|object|form)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
   const allowed = new Set(["p","br","strong","b","em","i","u","ul","ol","li","blockquote","sub","sup","a"]);
-  return html.replace(/<\\/?([a-z0-9]+)\\b([^>]*)>/gi, (tag, rawName, attrs) => {
+  return html.replace(/<\/?([a-z0-9]+)\b([^>]*)>/gi, (tag, rawName, attrs) => {
     const name = rawName.toLowerCase();
     if (!allowed.has(name)) return "";
-    if (/^<\\s*\\//.test(tag)) return "</" + name + ">";
+    if (/^<\s*\//.test(tag)) return "</" + name + ">";
     if (name === "br") return "<br/>";
     if (name !== "a") return "<" + name + ">";
     const href = attr(attrs, "href");
@@ -265,7 +265,7 @@ function parseDetails(html, path, base) {
     (typeof schema.review?.reviewBody === "string" ? schema.review.reviewBody : "");
   const description = sanitizeDescription(descriptionHtml);
   const descriptionText = cleanText(descriptionHtml)
-    .replace(/\\s+([,.;:!?])/g, "$1")
+    .replace(/\s+([,.;:!?])/g, "$1")
     .trim();
 
   const tagBlock = html.match(/<z-tags\b[^>]*>([\s\S]*?)<\/z-tags>/i);
@@ -286,7 +286,7 @@ function parseDetails(html, path, base) {
     } catch {}
   }
 
-  const conversions = [...html.matchAll(/<a\\b([^>]*class=['"][^'"]*\\bconverterLink\\b[^'"]*['"][^>]*)>/gi)]
+  const conversions = [...html.matchAll(/<a\b([^>]*class=['"][^'"]*\bconverterLink\b[^'"]*['"][^>]*)>/gi)]
     .map(match => attr(match[1], "data-convert_to").toLowerCase())
     .filter((format, index, all) => ["epub", "fb2", "pdf", "mobi", "txt", "rtf"].includes(format) && all.indexOf(format) === index);
 
@@ -439,7 +439,7 @@ const server = http.createServer(async (req, res) => {
         const extension = String(item.extension || "").toLowerCase();
         let source;
         try { source = new URL(item.dl || "", base); } catch { return ""; }
-        if (!/^[a-z0-9]{2,8}$/.test(extension) || source.origin !== base || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(source.pathname)) return "";
+        if (!/^[a-z0-9]{2,8}$/.test(extension) || source.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(source.pathname)) return "";
         const target = origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&key=" + encodeURIComponent(key);
         return '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(target) +
           '" type="' + formatMime(extension) + '" title="' + xml(extension.toUpperCase()) + '"/>';
@@ -484,7 +484,7 @@ const server = http.createServer(async (req, res) => {
       const path = u.searchParams.get("path") || "";
       const bookPath = u.searchParams.get("book") || "";
       const format = (u.searchParams.get("format") || "").toLowerCase();
-      if (!/^\\d+$/.test(bookId) || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(path) || !allowedBookPath(bookPath) ||
+      if (!/^\d+$/.test(bookId) || !/^\/dl\/[A-Za-z0-9_-]+$/.test(path) || !allowedBookPath(bookPath) ||
           !["epub", "fb2", "pdf", "mobi", "txt", "rtf"].includes(format)) {
         return send(res, 400, "Invalid conversion request.");
       }
@@ -525,7 +525,7 @@ const server = http.createServer(async (req, res) => {
       if (!completedJob) return send(res, 504, "Z-Library conversion is still processing. Open the format link again shortly.");
 
       const downloadTarget = new URL(completedJob.downloadUrl, base);
-      if (downloadTarget.origin !== base || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(downloadTarget.pathname)) {
+      if (downloadTarget.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(downloadTarget.pathname)) {
         return send(res, 502, "Z-Library returned an invalid converted-file URL.");
       }
       const download = await upstream(downloadTarget.href, process.env, {
@@ -535,7 +535,7 @@ const server = http.createServer(async (req, res) => {
       const headers = {
         "Content-Type": download.headers.get("content-type") || formatMime(format),
         "Cache-Control": "no-store",
-        "Content-Disposition": 'attachment; filename="' + (bookPath.split("/").pop().replace(/\\.html$/i, "") || "book") + "." + format + '"'
+        "Content-Disposition": 'attachment; filename="' + (bookPath.split("/").pop().replace(/\.html$/i, "") || "book") + "." + format + '"'
       };
       const length = download.headers.get("content-length");
       if (length) headers["Content-Length"] = length;
@@ -549,7 +549,7 @@ const server = http.createServer(async (req, res) => {
       const path = u.searchParams.get("path") || "";
       let target;
       try { target = new URL(path, base); } catch { return send(res, 400, "Invalid download path."); }
-      if (target.origin !== base || !/^\\/dl\\/[A-Za-z0-9_-]+$/.test(target.pathname)) return send(res, 400, "Invalid download path.");
+      if (target.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(target.pathname)) return send(res, 400, "Invalid download path.");
       const response = await upstream(target.href, process.env, { method: "GET" });
       if (!response.ok) return send(res, 502, "Download failed: HTTP " + response.status + ".");
       const headers = {
