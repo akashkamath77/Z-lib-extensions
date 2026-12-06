@@ -273,6 +273,14 @@ function parseDetails(html, path, base) {
     ? [...tagBlock[1].matchAll(/<tag\b[^>]*>([\s\S]*?)<\/tag>/gi)].map(m => cleanText(m[1])).filter(Boolean)
     : [];
 
+  const anchors
+  const schemaKeywords = Array.isArray(schema.keywords)
+    ? schema.keywords
+    : String(schema.keywords || schema.genre || "").split(/[,;|]/);
+  for (const tag of schemaKeywords.map(cleanText).filter(Boolean)) {
+    if (!tags.includes(tag)) tags.push(tag);
+  }
+
   const anchors = [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)];
   const downloadAnchor = anchors.find(m => /\baddDownloadedBook\b/i.test(attr(m[1], "class")));
   let download = "";
@@ -294,6 +302,12 @@ function parseDetails(html, path, base) {
   const format = (fileInfo.match(/\b(EPUB|PDF|MOBI|AZW3|FB2|DJVU|TXT|DOCX|RTF|HTML|CBZ|CBR)\b/i) || [])[1]?.toLowerCase() || "";
   const fileSize = (fileInfo.match(/\b\d+(?:\.\d+)?\s*(?:KB|MB|GB)\b/i) || [])[0] || "";
   const isbn10 = properties.isbn_10 || "";
+  if (!bookId) {
+    const idMatch = html.match(/\\bdata-book_id=['"](\\d+)['"]/i) ||
+      html.match(/\\bdata-book-id=['"](\\d+)['"]/i);
+    if (idMatch) bookId = idMatch[1];
+  }
+
   const isbn13 = properties.isbn_13 || schema.isbn || "";
   const categories = properties.categories || "";
   const language = properties.language || schema.inLanguage?.name || schema.inLanguage || "";
@@ -422,13 +436,21 @@ function bookEntry(book, origin, key) {
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
 
+  return "<entry><title>" + xml(book.title)    : "";
+  const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
+  const detailLink =
+    '<link rel="http://opds-spec.org/acquisition" href="' + xml(detailUrl) +
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details and download options"/>' +
+    '<link rel="alternate" href="' + xml(detailUrl) +
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>';
+
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
     (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
     (book.year ? "<dc:issued>" + xml(book.year) + "</dc:issued>" : "") +
     (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
     (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
-    subjectTags + cover + links.join("") +
+    subjectTags + cover + links.join("") + detailLink +
     (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
     content + "</entry>";
 }
@@ -454,6 +476,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "GET only");
     const origin = requestOrigin(req);
     const u = new URL(req.url, origin);
+    if (u.pathname === "/health") return send(res, 200, "readest-zlib-opds-v3");
     const key = u.searchParams.get("key") || "";
     if (!authorized(key, process.env.OPDS_KEY)) return send(res, 401, "Unauthorized. Check the OPDS key.");
     const base = (process.env.ZLIB_BASE || DEFAULT_BASE).replace(/\/$/, "");
