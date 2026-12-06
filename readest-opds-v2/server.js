@@ -286,7 +286,7 @@ function parseDetails(html, path, base) {
 
 
 async function parseAlternateFormats(book, base, env) {
-  const hash = book.path.match(/^\\/book\\/([^/]+)/i)?.[1];
+  const hash = book.path.match(/^\/book\/([^/]+)/i)?.[1];
   if (!hash) return [];
   try {
     const response = await upstream(base + "/papi/book/" + encodeURIComponent(hash) + "/formats", env, {
