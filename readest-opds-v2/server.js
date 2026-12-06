@@ -36,7 +36,7 @@ function sanitizeDescription(value = "") {
     try {
       const url = new URL(decode(href));
       if (!href || !["https:", "http:"].includes(url.protocol)) return "<a>";
-      return '<a href="' + xml(url.href) + '" rel="noopener noreferrer">';
+      return '<a href="' + url.href + '" rel="noopener noreferrer">';
     } catch { return "<a>"; }
   }).trim();
 }
