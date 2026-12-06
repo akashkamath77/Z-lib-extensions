@@ -434,13 +434,19 @@ function bookEntry(book, origin, key) {
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
+  // Keep the book-details feed as navigation, not as a second acquisition
+  // action. This preserves the full metadata/download-options fallback.
+  const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
+  const detailLink = '<link rel="alternate" href="' + xml(detailUrl) +
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details"/>';
+
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
     (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
     (book.year ? "<dc:issued>" + xml(book.year) + "</dc:issued>" : "") +
     (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
     (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
-    subjectTags + cover + links.join("") +
+    subjectTags + cover + links.join("") + detailLink +
     (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
     content + "</entry>";
 }
