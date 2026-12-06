@@ -437,8 +437,11 @@ function bookEntry(book, origin, key) {
   // Keep the book-details feed as navigation, not as a second acquisition
   // action. This preserves the full metadata/download-options fallback.
   const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
-  const detailLink = '<link rel="alternate" href="' + xml(detailUrl) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details"/>';
+  const detailLink =
+    '<link rel="http://opds-spec.org/acquisition" href="' + xml(detailUrl) +
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details and formats"/>' +
+    '<link rel="alternate" href="' + xml(detailUrl) +
+    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>';
 
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
