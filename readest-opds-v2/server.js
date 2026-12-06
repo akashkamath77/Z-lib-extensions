@@ -135,6 +135,7 @@ function parseCards(html, base) {
       const url = new URL(href, base);
       if (url.origin !== new URL(base).origin || !allowedBookPath(url.pathname) || seen.has(url.pathname)) return;
       const titleNode = body.match(/<[^>]*slot=['"]title['"][^>]*>([\s\S]*?)<\/[\w:-]+>/i);
+      const authorNode = body.match(/<[^>]*slot=['"]author['"][^>]*>([\s\S]*?)<\/[\w:-]+>/i);
       const title = cleanText(attr(cardAttrs, "data-title") || attr(cardAttrs, "title") || (titleNode && titleNode[1]) || "");
       if (!title) return;
       seen.add(url.pathname);
@@ -142,20 +143,22 @@ function parseCards(html, base) {
       const imageNode = body.match(/<z-cover\b[^>]*>[\s\S]*?<img\b([^>]*)>/i) || body.match(/<img\b([^>]*)>/i);
       const rawCover = attr(cardAttrs, "data-cover") || attr(cardAttrs, "cover") ||
         (imageNode ? (attr(imageNode[1], "src") || attr(imageNode[1], "data-src")) : "");
+      // Current Z-Library search cards use plain attributes (publisher, year,
+      // language, extension, filesize, rating, quality, isbn, id), not data-*.
       const book = {
         title,
         path: url.pathname,
         cover: highResolutionCover(rawCover),
-        author: cleanText(attr(cardAttrs, "data-author")),
-        publisher: cleanText(attr(cardAttrs, "data-publisher")),
-        year: cleanText(attr(cardAttrs, "data-year")),
-        language: cleanText(attr(cardAttrs, "data-language")),
-        format: cleanText(attr(cardAttrs, "data-extension")).toLowerCase(),
-        fileSize: cleanText(attr(cardAttrs, "data-filesize")),
-        rating: cleanText(attr(cardAttrs, "data-rating")),
-        quality: cleanText(attr(cardAttrs, "data-quality")),
-        isbn: cleanText(attr(cardAttrs, "data-isbn")),
-        bookId: cleanText(attr(cardAttrs, "data-id"))
+        author: cleanText(attr(cardAttrs, "data-author") || attr(cardAttrs, "author") || (authorNode && authorNode[1]) || ""),
+        publisher: cleanText(attr(cardAttrs, "data-publisher") || attr(cardAttrs, "publisher")),
+        year: cleanText(attr(cardAttrs, "data-year") || attr(cardAttrs, "year")),
+        language: cleanText(attr(cardAttrs, "data-language") || attr(cardAttrs, "language")),
+        format: cleanText(attr(cardAttrs, "data-extension") || attr(cardAttrs, "extension")).toLowerCase(),
+        fileSize: cleanText(attr(cardAttrs, "data-filesize") || attr(cardAttrs, "filesize")),
+        rating: cleanText(attr(cardAttrs, "data-rating") || attr(cardAttrs, "rating")),
+        quality: cleanText(attr(cardAttrs, "data-quality") || attr(cardAttrs, "quality")),
+        isbn: cleanText(attr(cardAttrs, "data-isbn") || attr(cardAttrs, "isbn")),
+        bookId: cleanText(attr(cardAttrs, "data-id") || attr(cardAttrs, "id"))
       };
       books.push(book);
     } catch {}
