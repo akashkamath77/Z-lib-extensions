@@ -323,6 +323,44 @@ function parseDetails(html, path, base) {
 
 
 
+async function enrichBook(book, base) {
+  try {
+    const response = await upstream(base + book.path, process.env);
+    if (!response.ok) return book;
+    const detail = parseDetails(await response.text(), book.path, base);
+    const enriched = { ...book, ...detail, title: detail.title || book.title, cover: detail.cover || book.cover };
+    enriched.otherFormats = [];
+    if (enriched.hash) {
+      try {
+        const formatsResponse = await upstream(base + "/papi/book/" + encodeURIComponent(enriched.hash) + "/formats", process.env, {
+          headers: { "Accept": "application/json", "Referer": base + book.path }
+        });
+        if (formatsResponse.ok) {
+          const formatsData = await formatsResponse.json();
+          if (Array.isArray(formatsData.books)) enriched.otherFormats = formatsData.books;
+        }
+      } catch {}
+    }
+    return enriched;
+  } catch {
+    return book;
+  }
+}
+
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 function feed(title, self, entries, extra = "") {
   return '<?xml version="1.0" encoding="UTF-8"?>' +
     '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:dc="http://purl.org/dc/terms/">' +
@@ -331,21 +369,70 @@ function feed(title, self, entries, extra = "") {
     extra + entries.join("") + "</feed>";
 }
 function bookEntry(book, origin, key) {
-  const detail = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
+  const links = [];
+  const addAcquisition = (href, format, title) => {
+    if (!href) return;
+    links.push('<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(href) +
+      '" type="' + formatMime(format) + '" title="' + xml(title || String(format).toUpperCase()) + '"/>');
+  };
+
+  if (book.download) {
+    addAcquisition(
+      origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key),
+      book.format || "bin",
+      book.format ? book.format.toUpperCase() : "Download"
+    );
+  }
+
+  for (const item of (book.otherFormats || [])) {
+    const extension = String(item.extension || "").toLowerCase();
+    let source;
+    try { source = new URL(item.dl || "", process.env.ZLIB_BASE || DEFAULT_BASE); } catch { continue; }
+    const baseOrigin = new URL(process.env.ZLIB_BASE || DEFAULT_BASE).origin;
+    if (!/^[a-z0-9]{2,8}$/.test(extension) || source.origin !== baseOrigin || !/^\/dl\/[A-Za-z0-9_-]+$/.test(source.pathname)) continue;
+    addAcquisition(
+      origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&key=" + encodeURIComponent(key),
+      extension,
+      extension.toUpperCase()
+    );
+  }
+
+  for (const format of (book.conversions || [])) {
+    if (!book.download || !book.bookId) continue;
+    addAcquisition(
+      origin + "/opds/convert?bookId=" + encodeURIComponent(book.bookId) +
+        "&path=" + encodeURIComponent(book.download) + "&book=" + encodeURIComponent(book.path) +
+        "&format=" + encodeURIComponent(format) + "&key=" + encodeURIComponent(key),
+      format,
+      format.toUpperCase()
+    );
+  }
+
+  const subjects = [...new Set([
+    ...(book.categories ? String(book.categories).split(/[,;|]/).map(s => s.trim()) : []),
+    ...(book.tags || [])
+  ].filter(Boolean))];
+  const subjectTags = subjects.map(tag =>
+    '<category term="' + xml(tag) + '"/><dc:subject>' + xml(tag) + '</dc:subject>'
+  ).join("");
+  const summary = (book.descriptionText || "").slice(0, 500);
+  const content = book.description ? '<content type="html">' + xml(book.description) + '</content>' : "";
   const cover = book.cover
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
+
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
     (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
     (book.year ? "<dc:issued>" + xml(book.year) + "</dc:issued>" : "") +
     (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
     (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
-    cover + '<link rel="http://opds-spec.org/acquisition" href="' + xml(detail) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details"/>' +
-    "</entry>";
+    subjectTags + cover + links.join("") +
+    (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
+    content + "</entry>";
 }
+
 function send(res, status, body, type = "text/plain; charset=utf-8") {
   res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store" });
   res.end(body);
@@ -399,7 +486,11 @@ const server = http.createServer(async (req, res) => {
       const html = await response.text();
       if (!response.ok) return send(res, 502, "Z-Library returned HTTP " + response.status + ".");
       const books = parseCards(html, base);
-      const entries = books.map(book => bookEntry(book, origin, key));
+      // Readest displays OPDS entry metadata directly in the results list.
+      // Enrich each result so descriptions, subjects and every download format
+      // are present in the same entry, rather than hidden behind another feed.
+      const enrichedBooks = await mapLimit(books, 4, book => enrichBook(book, base));
+      const entries = enrichedBooks.map(book => bookEntry(book, origin, key));
       const self = origin + u.pathname + (q ? "?q=" + encodeURIComponent(q) + "&key=" + encodeURIComponent(key) : "?key=" + encodeURIComponent(key));
       res.writeHead(200, xmlHeaders);
       return res.end(feed(q ? "Search: " + q : "Popular books", self, entries));
