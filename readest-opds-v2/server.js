@@ -391,7 +391,7 @@ function bookEntry(book, origin, key) {
 
   if (book.download) {
     addAcquisition(
-      origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key),
+      origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&book=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key),
       book.format || "bin",
       book.format ? book.format.toUpperCase() : "Download"
     );
@@ -404,7 +404,7 @@ function bookEntry(book, origin, key) {
     const baseOrigin = new URL(process.env.ZLIB_BASE || DEFAULT_BASE).origin;
     if (!/^[a-z0-9]{2,8}$/.test(extension) || source.origin !== baseOrigin || !/^\/dl\/[A-Za-z0-9_-]+$/.test(source.pathname)) continue;
     addAcquisition(
-      origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&key=" + encodeURIComponent(key),
+      origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&book=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key),
       extension,
       extension.toUpperCase()
     );
@@ -434,20 +434,13 @@ function bookEntry(book, origin, key) {
     ? '<link rel="http://opds-spec.org/image" href="' + xml(book.cover) + '" type="image/jpeg"/>' +
       '<link rel="http://opds-spec.org/image/thumbnail" href="' + xml(book.cover) + '" type="image/jpeg"/>'
     : "";
-  const detailUrl = origin + "/opds/book?path=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
-  const detailLink =
-    '<link rel="http://opds-spec.org/acquisition" href="' + xml(detailUrl) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition" title="Book details and download options"/>' +
-    '<link rel="alternate" href="' + xml(detailUrl) +
-    '" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>';
-
   return "<entry><title>" + xml(book.title) + "</title><id>" + xml(book.path) + "</id><updated>" + new Date().toISOString() + "</updated>" +
     (book.author ? "<author><name>" + xml(book.author) + "</name></author>" : "") +
     (book.publisher ? "<dc:publisher>" + xml(book.publisher) + "</dc:publisher>" : "") +
     (book.year ? "<dc:issued>" + xml(book.year) + "</dc:issued>" : "") +
     (book.language ? "<dc:language>" + xml(book.language) + "</dc:language>" : "") +
     (book.isbn ? "<dc:identifier>" + xml(book.isbn) + "</dc:identifier>" : "") +
-    subjectTags + cover + links.join("") + detailLink +
+    subjectTags + cover + links.join("") +
     (summary ? '<summary type="text">' + xml(summary) + '</summary>' : "") +
     content + "</entry>";
 }
@@ -542,7 +535,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const acquisition = book.download
-        ? '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&key=" + encodeURIComponent(key)) +
+        ? '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(origin + "/opds/download?path=" + encodeURIComponent(book.download) + "&book=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key)) +
           '" type="' + formatMime(book.format) + '" title="' + xml(book.format ? book.format.toUpperCase() : "Download") + '"/>'
         : "";
 
@@ -551,7 +544,7 @@ const server = http.createServer(async (req, res) => {
         let source;
         try { source = new URL(item.dl || "", base); } catch { return ""; }
         if (!/^[a-z0-9]{2,8}$/.test(extension) || source.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(source.pathname)) return "";
-        const target = origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&key=" + encodeURIComponent(key);
+        const target = origin + "/opds/download?path=" + encodeURIComponent(source.pathname + source.search) + "&book=" + encodeURIComponent(book.path) + "&key=" + encodeURIComponent(key);
         return '<link rel="http://opds-spec.org/acquisition/open-access" href="' + xml(target) +
           '" type="' + formatMime(extension) + '" title="' + xml(extension.toUpperCase()) + '"/>';
       }).join("");
@@ -658,10 +651,13 @@ const server = http.createServer(async (req, res) => {
 
     if (u.pathname === "/opds/download") {
       const path = u.searchParams.get("path") || "";
+      const bookPath = u.searchParams.get("book") || "";
       let target;
       try { target = new URL(path, base); } catch { return send(res, 400, "Invalid download path."); }
-      if (target.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(target.pathname)) return send(res, 400, "Invalid download path.");
-      const response = await upstream(target.href, process.env, { method: "GET" });
+      if (target.origin !== base || !/^\/dl\/[A-Za-z0-9_-]+$/.test(target.pathname) ||
+          (bookPath && !allowedBookPath(bookPath))) return send(res, 400, "Invalid download path.");
+      const downloadHeaders = bookPath ? { "Referer": base + bookPath } : {};
+      const response = await upstream(target.href, process.env, { method: "GET", headers: downloadHeaders });
       if (!response.ok) return send(res, 502, "Download failed: HTTP " + response.status + ".");
       const headers = {
         "Content-Type": response.headers.get("content-type") || "application/octet-stream",
